@@ -10,11 +10,6 @@ using Microsoft.Diagnostics.Runtime;
 
 namespace DotNetDump.Core.Analyzers {
 	public class ThreadAnalyzer {
-		/// <summary>
-		/// Bumped whenever the cached model below changes shape (CLI_DESIGN.md §6.1).
-		/// </summary>
-		private const int CacheSchemaVersion = 1;
-
 		private readonly IDumpContext _context;
 		private readonly IAnalysisCache _cache;
 
@@ -254,8 +249,7 @@ namespace DotNetDump.Core.Analyzers {
 					.Select(r => r.Exception!.Address)
 					.ToHashSet();
 
-				var key = new CacheKey(_context.Identity, HeapAnalyzer.HeapExceptionsCacheOperation, "", CacheSchemaVersion);
-				List<ExceptionDetails> heapExceptions = _cache.GetOrCompute(key, ComputeHeapExceptions);
+				List<ExceptionDetails> heapExceptions = HeapWalkResults.GetExceptions(_context, _cache);
 
 				foreach (var details in heapExceptions) {
 					if (seen.Add(details.Address)) {
@@ -296,33 +290,6 @@ namespace DotNetDump.Core.Analyzers {
 				Source = owner != null ? ExceptionSource.ThreadCurrentException : ExceptionSource.Address,
 				Exception = ExceptionMapper.Map(exception)
 			};
-		}
-
-		/// <summary>
-		/// The walk-scale part of <see cref="GetThreadExceptions"/>. Shares its cache entry with
-		/// <see cref="HeapAnalyzer.GetHeapExceptions"/> (see <see cref="HeapAnalyzer.HeapExceptionsCacheOperation"/>)
-		/// — both perform the identical full-heap exception scan.
-		/// </summary>
-		private List<ExceptionDetails> ComputeHeapExceptions() {
-			var heap = GetRuntime().Heap;
-			var found = new List<ExceptionDetails>();
-
-			foreach (var obj in heap.EnumerateObjects()) {
-				if (obj.Type?.IsException != true)
-					continue;
-
-				ClrException? exception;
-				try {
-					exception = obj.AsException();
-				} catch (Exception) {
-					continue;
-				}
-
-				if (exception != null)
-					found.Add(ExceptionMapper.Map(exception));
-			}
-
-			return found;
 		}
 	}
 }

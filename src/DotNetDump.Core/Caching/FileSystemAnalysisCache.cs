@@ -19,12 +19,15 @@ namespace DotNetDump.Core.Caching;
 /// </para>
 /// <para>
 /// <b>Cross-process duplicate work.</b> Two processes racing to compute the same key take an
-/// advisory lock: a lock file created with <see cref="FileMode.CreateNew"/>. That mode maps to
-/// an atomic, kernel-level exclusive-create on every supported platform (unlike
-/// <see cref="FileStream.Lock(long, long)"/>, which throws <see cref="PlatformNotSupportedException"/>
-/// on macOS), so it is safe to use as a cross-process mutex without third-party dependencies.
-/// A lock older than <see cref="StaleLockAge"/> is assumed to belong to a crashed process and is
-/// stolen, so one dead writer cannot wedge the cache forever.
+/// advisory lock: a lock file held open with <see cref="FileShare.None"/>. The operating system
+/// owns that lock, not the file's existence, so it is released the moment the holder exits --
+/// including when it is killed mid-walk. A lock file left on disk by a killed process is inert:
+/// the next caller simply reopens and locks it. (<see cref="FileStream.Lock(long, long)"/> is
+/// not an option: it throws <see cref="PlatformNotSupportedException"/> on macOS.)
+/// </para>
+/// <para>
+/// The lock only saves work; it does not protect correctness. On a filesystem without lock
+/// support two processes may both compute an entry, which atomic writes make harmless.
 /// </para>
 /// </remarks>
 public sealed class FileSystemAnalysisCache : IAnalysisCache {
@@ -32,7 +35,6 @@ public sealed class FileSystemAnalysisCache : IAnalysisCache {
 	public const string CacheRootVariable = "DNDUMP_CACHE";
 
 	private static readonly TimeSpan LockPollInterval = TimeSpan.FromMilliseconds(50);
-	private static readonly TimeSpan StaleLockAge = TimeSpan.FromMinutes(10);
 
 	private readonly string _root;
 	private readonly ICacheSerializer _serializer;
@@ -192,43 +194,13 @@ public sealed class FileSystemAnalysisCache : IAnalysisCache {
 		} catch (IOException) { } catch (UnauthorizedAccessException) { }
 	}
 
-	private static IDisposable AcquireLock(string lockPath) {
+	private static FileStream AcquireLock(string lockPath) {
 		while (true) {
 			try {
-				var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-				return new LockHandle(stream, lockPath);
+				return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1, FileOptions.DeleteOnClose);
 			} catch (IOException) {
-				if (IsStale(lockPath))
-					TryDelete(lockPath);
 				Thread.Sleep(LockPollInterval);
 			}
-		}
-	}
-
-	private static bool IsStale(string lockPath) {
-		try {
-			return File.Exists(lockPath) && DateTime.UtcNow - File.GetLastWriteTimeUtc(lockPath) > StaleLockAge;
-		} catch (IOException) {
-			return false;
-		}
-	}
-
-	private sealed class LockHandle : IDisposable {
-		private readonly FileStream _stream;
-		private readonly string _path;
-		private bool _disposed;
-
-		public LockHandle(FileStream stream, string path) {
-			_stream = stream;
-			_path = path;
-		}
-
-		public void Dispose() {
-			if (_disposed)
-				return;
-			_disposed = true;
-			_stream.Dispose();
-			TryDelete(_path);
 		}
 	}
 }

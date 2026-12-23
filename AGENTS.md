@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Summary
 
-**dotnet-dump-mcp-server** is a Model Context Protocol (MCP) server that wraps Microsoft.Diagnostics.Runtime (ClrMD) to enable AI agents to analyze .NET memory dumps. It provides tools for heap analysis, thread inspection, exception tracing, and module/metadata investigation. The server runs in Docker (recommended for architecture mismatches) or natively with .NET SDK 8+.
+**dotnet-dump-mcp-server** is a Model Context Protocol (MCP) server that wraps Microsoft.Diagnostics.Runtime (ClrMD) to enable AI agents to analyze .NET memory dumps. It provides tools for heap analysis, thread inspection, exception tracing, and module/metadata investigation. The server runs in Docker (recommended for architecture mismatches) or natively with the .NET 11 SDK.
 
 ## Build, Test, and Development Commands
 
@@ -15,7 +15,7 @@ dotnet build
 
 # Run the MCP server locally (requires DUMP_PATH to be set)
 export DUMP_PATH="/path/to/dump.core"
-dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 
 # Run all tests (xUnit)
 dotnet test
@@ -50,7 +50,7 @@ docker run --rm -i \
 # Launch the MCP Inspector web UI to test tools directly
 export DUMP_PATH="/path/to/sample.core"
 npx @modelcontextprotocol/inspector \
-  dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+  dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 ```
 
 ## High-Level Architecture
@@ -65,6 +65,7 @@ Reusable analysis engine with no MCP dependencies:
   - `ThreadAnalyzer`: Managed thread enumeration, stack traces (grouped or per-thread), thread pool stats, exception printing.
   - `ModuleAnalyzer`: Loaded assemblies, module details, MethodTable/MethodDesc lookup.
   - `MetadataAnalyzer`: EEClass, MethodDesc, and MethodTable information display.
+- **Heap walk** (`Walking/`): `HeapWalker` reads the whole heap once, in parallel, for every command that needs it. Get the result from `IDumpContext.GetHeapWalk()` or `HeapWalkResults` rather than calling `EnumerateObjects()` in an analyzer. A segment that looks damaged is redone with ClrMD's own enumeration.
 - **Models** (`Models/`): Strongly-typed result objects (e.g., `HeapStatItem`, `ThreadInfo`, `ObjectDetails`). No formatting logic; data only.
 - **Formatting** (`Formatting/`): Markdown table generation for LLM-friendly output. Handles pagination (`Skip`/`Take`) and sorting.
 
@@ -104,7 +105,7 @@ Integration tests validating analyzer behavior against real dumps:
 4. Run `dotnet format` before committing.
 
 ### Multi-Targeting
-Projects target `net8.0;net9.0;net10.0`. Ensure any new code works across all targets (no breaking APIs between versions).
+Projects target `net8.0;net9.0;net10.0;net11.0`, so building needs the .NET 11 SDK. Ensure any new code works across all targets (no breaking APIs between versions). Where a package drops an older target, pick its version per target with a `Condition` in the project file, as `DotNetDump.Server.csproj` does for `Microsoft.Extensions.Hosting`, rather than using `#if` in code.
 
 ## Code Style and Conventions
 
@@ -123,7 +124,7 @@ To enable symbol server contact at runtime (useful for local testing with incomp
 ```bash
 export DOTNETDUMP_SYMBOL_PATHS="https://msdl.microsoft.com/download/symbols"
 export DOTNETDUMP_SYMBOL_CACHE="/tmp/symcache"
-dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 ```
 
 Enabling symbol servers means dump loading may block on network I/O, so be aware when setting timeouts in MCP client configs (the recommended timeout is 600000 ms / 10 minutes).
@@ -146,5 +147,6 @@ The primary use case for Docker is analyzing Linux ARM64 dumps on Mac ARM64 mach
 
 - **Environment Variables**: All configurable paths/behaviors use environment variables (avoid hardcoding paths).
 - **Strongly-Typed Models**: Analyzers return models, not strings. Formatting is separate.
+- **Concurrent Tool Calls**: MCP tool calls overlap. Run anything that reads the dump inside `ExecuteSafe` (which holds `IDumpContext.BeginQuery()`), so `load_dump` cannot free the dump mid-read.
 - **No Side Effects in Analyzers**: Analyzer methods should be pure; state changes happen in `DumpContext` only.
 - **Error Messages**: Analyzer methods throw meaningful exceptions (file not found, invalid object address, etc.); the server layer converts them to user-friendly MCP error responses.

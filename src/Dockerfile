@@ -3,7 +3,7 @@
 #   docker build --target server ...  (default if --target is omitted) -- the MCP server
 #   docker build --target cli    ...  -- dndump only, no MCP server bits, much smaller pull for
 #                                        shell-driven/agent workflows that never need MCP at all
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /app
 ARG VERSION=0.0.0-local.0
 ARG ASSEMBLY_VERSION=0.0.0.0
@@ -12,13 +12,13 @@ ARG ASSEMBLY_VERSION=0.0.0.0
 COPY . .
 
 # Build the MCP server (existing path, unchanged)
-RUN dotnet publish src/DotNetDump.Server/DotNetDump.Server.csproj -c Release -o /app/out --framework net10.0 /p:Version=$VERSION /p:AssemblyVersion=$ASSEMBLY_VERSION /p:FileVersion=$ASSEMBLY_VERSION /p:InformationalVersion=$VERSION
+RUN dotnet publish src/DotNetDump.Server/DotNetDump.Server.csproj -c Release -o /app/out --framework net11.0 /p:Version=$VERSION /p:AssemblyVersion=$ASSEMBLY_VERSION /p:FileVersion=$ASSEMBLY_VERSION /p:InformationalVersion=$VERSION
 
 # Build the dndump CLI (docs/CLI_DESIGN.md §2/§8.2). DotNetDump.Cli sets PackAsTool for the
 # `dotnet tool install` distribution path (§8.1), but a plain `dotnet publish` with no
 # RuntimeIdentifier still produces a normal framework-dependent apphost named `dndump` for the
 # build image's own architecture -- no `dotnet tool install`/nupkg step is needed to run it here.
-RUN dotnet publish src/DotNetDump.Cli/DotNetDump.Cli.csproj -c Release -o /app/cli-out --framework net10.0 /p:Version=$VERSION /p:AssemblyVersion=$ASSEMBLY_VERSION /p:FileVersion=$ASSEMBLY_VERSION /p:InformationalVersion=$VERSION
+RUN dotnet publish src/DotNetDump.Cli/DotNetDump.Cli.csproj -c Release -o /app/cli-out --framework net11.0 /p:Version=$VERSION /p:AssemblyVersion=$ASSEMBLY_VERSION /p:FileVersion=$ASSEMBLY_VERSION /p:InformationalVersion=$VERSION
 
 # `dotnet tool install` needs the SDK, so it happens here even though nothing in this stage
 # otherwise needs building -- its output is just copied into the (SDK-less) runtime-base stage
@@ -30,7 +30,7 @@ RUN dotnet tool install --global dotnet-symbol
 # the single-image build used to reuse for convenience) plus the DAC-fetching tool and dndump
 # itself, since dndump is useful/needed from both the server image (agents with shell access
 # inside the MCP container) and the CLI-only image (its whole purpose).
-FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime-base
+FROM mcr.microsoft.com/dotnet/runtime:11.0 AS runtime-base
 WORKDIR /app
 
 COPY --from=build /root/.dotnet/tools /root/.dotnet/tools
@@ -53,6 +53,10 @@ VOLUME /dumps
 # it here just repoints its default (normally /dumps/.symcache) at the dedicated volume for this
 # image.
 ENV DOTNETDUMP_SYMBOL_CACHE=/symcache
+
+# Analysis results (docs/CLI_DESIGN.md §6.5) go on the same volume. Their default location is under
+# /root/.cache, which `docker run --rm` discards, so every container would repeat every heap walk.
+ENV DNDUMP_CACHE=/symcache/analysis
 VOLUME /symcache
 
 # --- CLI-only image: dndump plus the DAC tooling, nothing MCP-specific. -----------------------

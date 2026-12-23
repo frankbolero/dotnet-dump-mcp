@@ -19,7 +19,7 @@ class Program {
 		});
 
 		// Register Core Services
-		builder.Services.AddSingleton<IDumpContext, DumpContext>();
+		builder.Services.AddSingleton<IDumpContext>(_ => new DumpContext { KeepObjectTable = true });
 		builder.Services.AddSingleton<IAnalysisCache>(
 			new TieredAnalysisCache(new MemoryAnalysisCache(), new FileSystemAnalysisCache()));
 		builder.Services.AddTransient<HeapAnalyzer>();

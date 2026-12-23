@@ -60,7 +60,7 @@ Run twice and compare — the second run has a warm page cache. The number that 
 | :--- | :--- |
 | Binary | `dndump` |
 | Project | `src/DotNetDump.Cli/DotNetDump.Cli.csproj` |
-| Target frameworks | `net8.0;net9.0;net10.0` (matches the rest of the solution) |
+| Target frameworks | `net8.0;net9.0;net10.0;net11.0` (matches the rest of the solution) |
 | Packaging | `dotnet tool` (`PackAsTool`), plus the existing Docker image |
 
 `dndump` is deliberately *not* `dotnet-dump-analyze` — Microsoft's `dotnet-dump analyze` already
@@ -286,8 +286,17 @@ the same trick `_cachedStats` already plays in-process, generalized to disk and 
 
 ### 6.3 What is worth caching
 
-Only walk-scale work. There are five full-heap enumerations in Core today —
-`HeapAnalyzer.cs:31,59,320,408` and `ThreadAnalyzer.cs:291` — and they are the entire target list.
+Only walk-scale work. Core walks the heap in one place, `Walking/HeapWalker.cs`, and every command
+that needs a walk derives its answer from that result. `verifyheap` is separate: it has to step over
+damaged objects, and its cost is the checking rather than the walking.
+
+What is persisted is the walk's *summary* (type statistics plus the addresses of exceptions and thin
+locks), what is derived from it, and the `verifyheap` result. The object table behind `listobj` is held in
+memory only, at 16 bytes per object: the MCP server keeps it for as long as the dump is loaded, and
+the CLI rebuilds it per run. As JSON it reached 627 MB for 7 M objects and was slower to read back
+than to recompute.
+
+The original plan, for reference:
 
 | Tier | Contents | Size | Format |
 | :--- | :--- | :--- | :--- |

@@ -23,9 +23,9 @@ commands, skip to [MCP Server Quick Start](#-mcp-server-quick-start) below inste
 From a clone of this repo, on a host whose OS/architecture matches your dump's:
 
 ```bash
-dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net9.0 -- \
+dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net11.0 -- \
   use /path/to/your/dump.core
-dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net9.0 -- \
+dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net11.0 -- \
   info
 ```
 
@@ -74,13 +74,18 @@ upward.
 
 ### Result caching
 
-Heap and thread walks (`dumpheap`, `listobj`, `syncblk`, `gchandles`, exception scans) are the slow
+Heap and thread walks (`dumpheap`, `syncblk`, `verifyheap`, exception scans) are the slow
 part of dump analysis, and a dump never changes — so every `dndump` process persists those results
 to disk, keyed by the dump's identity, and reuses them on the next invocation instead of re-walking.
 One cached entry serves every `--limit`/`--offset`/`--sort`/`--format` variant of a command, so
-exploring the same data ten different ways only pays for the walk once. The cache lives in an
-XDG-style user cache directory by default; set `DNDUMP_CACHE` to point it elsewhere (e.g. a mounted
-volume in Docker). It's safe to delete at any time — worst case, the next command just recomputes.
+exploring the same data ten different ways only pays for the walk once. `dumpheap`, `syncblk` and
+`pe` also share a single walk between them. `listobj` is the exception: it walks the heap on every CLI
+run, because saving millions of objects takes longer than finding them again. The cache lives in an
+XDG-style user cache directory by default; set `DNDUMP_CACHE` to point it elsewhere. The Docker images
+set it to `/symcache/analysis`, so results survive between containers when `/symcache` is a named volume
+as in the examples below. It's safe to delete at any time — worst case, the next command just
+recomputes. Cached results contain data from the dump, such as type names and exception messages, so
+treat the cache like the dump itself.
 The MCP server shares the same cache, so a `dndump` run warms it for a later MCP session and vice
 versa. See `docs/CLI_DESIGN.md` §6 for the full design.
 
@@ -174,6 +179,7 @@ This is the easiest way to run the server, especially if you are on a Mac analyz
     ```bash
     docker run --rm -i \
       -v "/path/to/your/dumps:/dumps" \
+      -v dndump-symcache:/symcache \
       -e DUMP_PATH=/dumps/your_dump.core \
       dotnet-dump-mcp-server
     ```
@@ -184,19 +190,19 @@ This is the easiest way to run the server, especially if you are on a Mac analyz
 
 ### Option 2: Running Locally
 
-If you have the .NET SDK 8, 9 or 10 installed and your OS matches the dump's OS (e.g., Windows dump on Windows, Linux on Linux).
+If you have the .NET 11 SDK installed and your OS matches the dump's OS (e.g., Windows dump on Windows, Linux on Linux).
 
 **MacOS / Linux**:
 ```bash
 # Set the dump path (optional) and run
 export DUMP_PATH="/path/to/your/dump.core"
-dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 ```
 
 **Windows (PowerShell)**:
 ```powershell
 $env:DUMP_PATH = "C:\path\to\your\dump.dmp"
-dotnet run --project src\DotNetDump.Server\DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src\DotNetDump.Server\DotNetDump.Server.csproj --framework net11.0
 ```
 
 ---
@@ -240,6 +246,7 @@ Note that we set a timeout to 10 minutes (600000 ms) due to that some requests m
       "args": [
         "run", "--rm", "-i",
         "-v", "/Users/yourname/dumps:/dumps",
+        "-v", "dndump-symcache:/symcache",
         "-e", "DUMP_PATH=/dumps/crash.core",
         "dotnet-dump-mcp-server"
       ],
@@ -259,7 +266,7 @@ Note that we set a timeout to 10 minutes (600000 ms) due to that some requests m
         "run",
         "--project",
         "/absolute/path/to/dotnet-dump-mcp-server/src/DotNetDump.Server/DotNetDump.Server.csproj",
-        "--framework", "net9.0"
+        "--framework", "net11.0"
       ],
       "env": {
         "DUMP_PATH": "/path/to/your/dump.core"
@@ -315,7 +322,7 @@ To contribute or test the server locally, you can use the MCP Inspector.
     ```bash
     export DUMP_PATH="/path/to/sample.core"
     npx @modelcontextprotocol/inspector \
-      dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+      dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
     ```
 
 ### Project Structure

@@ -23,6 +23,7 @@ jobs:
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
 
       - name: Restore
         run: dotnet restore src/dotnet-dump-mcp-server.sln
@@ -33,7 +34,7 @@ jobs:
       # No sample dump is available in CI. Integration tests are [SkippableFact] and skip
       # themselves visibly (SkipIfNoDump) rather than failing when DOTNETDUMP_TEST_DUMP is unset --
       # this still exercises every unit test (cache, formatters, CLI parsing, etc.) at full
-      # strength across all three target frameworks.
+      # strength across all target frameworks.
       # Multi-targeted, so this produces one .trx per TFM under TestResults -- a fixed
       # LogFileName would make each target framework's run overwrite the last one's file.
       - name: Test
