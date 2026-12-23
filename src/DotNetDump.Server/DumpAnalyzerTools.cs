@@ -314,6 +314,9 @@ public class DumpAnalyzerTools {
 
 	private string ExecuteSafe(Func<string> action) {
 		try {
+			// Tool calls overlap, so hold off load_dump until this one has finished reading. This
+			// covers formatting too: some analyzers return lazy sequences.
+			using var query = _dumpContext.BeginQuery();
 			return action();
 		} catch (Exception ex) {
 			return $"Error: {ex.Message}";

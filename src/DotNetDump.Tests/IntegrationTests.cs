@@ -64,6 +64,38 @@ public class IntegrationTests : IDisposable {
 	}
 
 	[SkippableFact]
+	public async Task DumpContext_LoadDuringAHeapWalk_WaitsInsteadOfFreeingTheDump() {
+		SkipIfNoDump();
+
+		using var context = new DumpContext();
+		context.Load(_dumpPath);
+		using var walking = new ManualResetEventSlim();
+
+		var walk = Task.Run(() => {
+			using var query = context.BeginQuery();
+			walking.Set();
+			return new HeapAnalyzer(context).GetHeapStatistics(new QueryParameters()).TotalAvailable;
+		});
+		walking.Wait();
+		context.Load(_dumpPath);
+
+		Assert.True(await walk > 0);
+		Assert.True(context.IsLoaded);
+	}
+
+	[SkippableFact]
+	public void HeapAnalyzer_StatisticsAccountForEveryObjectOnTheHeap() {
+		SkipIfNoDump();
+
+		var stats = new HeapAnalyzer(_context).GetHeapStatistics(new QueryParameters { Limit = int.MaxValue }).Items;
+		var objects = _context.Heap!.EnumerateObjects().Where(o => o.Type != null).ToList();
+
+		Assert.Equal(objects.Count, stats.Sum(s => s.Count));
+		Assert.Equal(objects.Sum(o => (long)o.Size), stats.Sum(s => s.TotalSize));
+		Assert.Equal(stats.Count, stats.Select(s => s.MethodTable).Distinct().Count());
+	}
+
+	[SkippableFact]
 	public void HeapAnalyzer_ReturnsStatistics() {
 		SkipIfNoDump();
 

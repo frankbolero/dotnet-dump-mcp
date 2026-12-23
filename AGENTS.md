@@ -146,5 +146,6 @@ The primary use case for Docker is analyzing Linux ARM64 dumps on Mac ARM64 mach
 
 - **Environment Variables**: All configurable paths/behaviors use environment variables (avoid hardcoding paths).
 - **Strongly-Typed Models**: Analyzers return models, not strings. Formatting is separate.
+- **Concurrent Tool Calls**: MCP tool calls overlap. Run anything that reads the dump inside `ExecuteSafe` (which holds `IDumpContext.BeginQuery()`), so `load_dump` cannot free the dump mid-read.
 - **No Side Effects in Analyzers**: Analyzer methods should be pure; state changes happen in `DumpContext` only.
 - **Error Messages**: Analyzer methods throw meaningful exceptions (file not found, invalid object address, etc.); the server layer converts them to user-friendly MCP error responses.

@@ -55,16 +55,25 @@ namespace DotNetDump.Core.Analyzers {
 		/// </summary>
 		private List<HeapStatItem> ComputeHeapStatistics() {
 			var heap = GetHeap();
-			return (from obj in heap.EnumerateObjects()
-					  let type = obj.Type
-					  where type != null
-					  group obj by new { type.Name, type.MethodTable } into g
-					  select new HeapStatItem {
-						  TypeName = g.Key.Name,
-						  MethodTable = g.Key.MethodTable,
-						  Count = g.Count(),
-						  TotalSize = g.Sum(p => (long)p.Size)
-					  }).ToList();
+			// Accumulated in place rather than with GroupBy, which would buffer every object on the
+			// heap before producing the first row.
+			var stats = new Dictionary<ulong, HeapStatItem>();
+
+			foreach (var obj in heap.EnumerateObjects()) {
+				var type = obj.Type;
+				if (type == null)
+					continue;
+
+				if (!stats.TryGetValue(type.MethodTable, out var item)) {
+					item = new HeapStatItem { TypeName = type.Name, MethodTable = type.MethodTable };
+					stats[type.MethodTable] = item;
+				}
+
+				item.Count++;
+				item.TotalSize += (long)obj.Size;
+			}
+
+			return stats.Values.ToList();
 		}
 
 		public PagedResult<HeapStatItem> GetHeapStatistics(QueryParameters parameters) {

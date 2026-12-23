@@ -18,6 +18,16 @@ public class DumpContext : IDumpContext {
 
 	private const string DefaultSymbolCachePath = "/dumps/.symcache";
 
+	/// <summary>
+	/// How long <see cref="Dispose"/> waits for running queries before leaving the dump open. It
+	/// runs at shutdown, where the process is about to release everything anyway, so exiting
+	/// promptly matters more than freeing the dump by hand.
+	/// </summary>
+	private static readonly TimeSpan DisposeTimeout = TimeSpan.FromSeconds(2);
+
+	// Queries hold the read side; loading and unloading take the write side.
+	private readonly ReaderWriterLockSlim _gate = new();
+
 	private DataTarget? _dataTarget;
 	private ClrRuntime? _runtime;
 	private DumpIdentity _identity = DumpIdentity.None;
@@ -33,10 +43,26 @@ public class DumpContext : IDumpContext {
 	public void Initialize(string dumpPath, string? dacPath = null) =>
 		Load(dumpPath, dacPath); // Backwards compat if needed, but we'll prefer Load
 
+	/// <inheritdoc />
+	public IDisposable BeginQuery() {
+		_gate.EnterReadLock();
+		return new QueryScope(_gate);
+	}
+
+	/// <inheritdoc />
 	public void Load(string dumpPath, string? dacPath = null) {
-		if (IsLoaded) {
-			Unload();
+		_gate.EnterWriteLock();
+		try {
+			LoadCore(dumpPath, dacPath);
+		} finally {
+			_gate.ExitWriteLock();
 		}
+	}
+
+	private void LoadCore(string dumpPath, string? dacPath) {
+		// Unconditional: a previous load that failed after opening the file leaves a data target
+		// behind without a runtime, i.e. with IsLoaded == false.
+		UnloadCore();
 
 		if (!File.Exists(dumpPath))
 			throw new FileNotFoundException("Dump file not found.", dumpPath);
@@ -136,8 +162,13 @@ public class DumpContext : IDumpContext {
 	private static DataTargetOptions CreateOptions() {
 		string? symbolPaths = Environment.GetEnvironmentVariable(SymbolPathsVariable);
 
+		// Memory-maps the dump instead of taking a lock and seeking a stream on every read, which
+		// speeds up every heap walk. Walking in parallel without it is slower than not doing so.
+		// The mapping covers the whole file, so it needs a 64-bit address space.
+		bool useLockFreeReader = Environment.Is64BitProcess;
+
 		if (string.IsNullOrWhiteSpace(symbolPaths))
-			return new DataTargetOptions { SymbolPaths = [] };
+			return new DataTargetOptions { SymbolPaths = [], UseLockFreeMemoryMapReader = useLockFreeReader };
 
 		string? cachePath = Environment.GetEnvironmentVariable(SymbolCacheVariable);
 
@@ -145,11 +176,22 @@ public class DumpContext : IDumpContext {
 			SymbolPaths = symbolPaths.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
 			// The ClrMD default lands in the system temp directory, which is ephemeral in a
 			// container and re-downloads on every restart.
-			SymbolCachePath = string.IsNullOrWhiteSpace(cachePath) ? DefaultSymbolCachePath : cachePath
+			SymbolCachePath = string.IsNullOrWhiteSpace(cachePath) ? DefaultSymbolCachePath : cachePath,
+			UseLockFreeMemoryMapReader = useLockFreeReader
 		};
 	}
 
+	/// <inheritdoc />
 	public void Unload() {
+		_gate.EnterWriteLock();
+		try {
+			UnloadCore();
+		} finally {
+			_gate.ExitWriteLock();
+		}
+	}
+
+	private void UnloadCore() {
 		_runtime?.Dispose();
 		_runtime = null;
 
@@ -160,6 +202,22 @@ public class DumpContext : IDumpContext {
 	}
 
 	public void Dispose() {
-		Unload();
+		if (!_gate.TryEnterWriteLock(DisposeTimeout))
+			return;
+
+		try {
+			UnloadCore();
+		} finally {
+			_gate.ExitWriteLock();
+		}
+	}
+
+	private sealed class QueryScope(ReaderWriterLockSlim gate) : IDisposable {
+		private ReaderWriterLockSlim? _gate = gate;
+
+		public void Dispose() {
+			_gate?.ExitReadLock();
+			_gate = null;
+		}
 	}
 }
