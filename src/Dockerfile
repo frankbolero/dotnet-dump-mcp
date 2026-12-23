@@ -53,6 +53,10 @@ VOLUME /dumps
 # it here just repoints its default (normally /dumps/.symcache) at the dedicated volume for this
 # image.
 ENV DOTNETDUMP_SYMBOL_CACHE=/symcache
+
+# Analysis results (docs/CLI_DESIGN.md §6.5) go on the same volume. Their default location is under
+# /root/.cache, which `docker run --rm` discards, so every container would repeat every heap walk.
+ENV DNDUMP_CACHE=/symcache/analysis
 VOLUME /symcache
 
 # --- CLI-only image: dndump plus the DAC tooling, nothing MCP-specific. -----------------------
