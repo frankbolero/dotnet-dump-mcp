@@ -105,7 +105,7 @@ Integration tests validating analyzer behavior against real dumps:
 4. Run `dotnet format` before committing.
 
 ### Multi-Targeting
-Projects target `net8.0;net9.0;net10.0;net11.0`, so building needs the .NET 11 SDK. Ensure any new code works across all targets (no breaking APIs between versions).
+Projects target `net8.0;net9.0;net10.0;net11.0`, so building needs the .NET 11 SDK. Ensure any new code works across all targets (no breaking APIs between versions). Where a package drops an older target, pick its version per target with a `Condition` in the project file, as `DotNetDump.Server.csproj` does for `Microsoft.Extensions.Hosting`, rather than using `#if` in code.
 
 ## Code Style and Conventions
 
