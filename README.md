@@ -23,9 +23,9 @@ commands, skip to [MCP Server Quick Start](#-mcp-server-quick-start) below inste
 From a clone of this repo, on a host whose OS/architecture matches your dump's:
 
 ```bash
-dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net9.0 -- \
+dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net11.0 -- \
   use /path/to/your/dump.core
-dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net9.0 -- \
+dotnet run --project src/DotNetDump.Cli/DotNetDump.Cli.csproj --framework net11.0 -- \
   info
 ```
 
@@ -190,19 +190,19 @@ This is the easiest way to run the server, especially if you are on a Mac analyz
 
 ### Option 2: Running Locally
 
-If you have the .NET SDK 8, 9 or 10 installed and your OS matches the dump's OS (e.g., Windows dump on Windows, Linux on Linux).
+If you have the .NET 11 SDK installed and your OS matches the dump's OS (e.g., Windows dump on Windows, Linux on Linux).
 
 **MacOS / Linux**:
 ```bash
 # Set the dump path (optional) and run
 export DUMP_PATH="/path/to/your/dump.core"
-dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 ```
 
 **Windows (PowerShell)**:
 ```powershell
 $env:DUMP_PATH = "C:\path\to\your\dump.dmp"
-dotnet run --project src\DotNetDump.Server\DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src\DotNetDump.Server\DotNetDump.Server.csproj --framework net11.0
 ```
 
 ---
@@ -266,7 +266,7 @@ Note that we set a timeout to 10 minutes (600000 ms) due to that some requests m
         "run",
         "--project",
         "/absolute/path/to/dotnet-dump-mcp-server/src/DotNetDump.Server/DotNetDump.Server.csproj",
-        "--framework", "net9.0"
+        "--framework", "net11.0"
       ],
       "env": {
         "DUMP_PATH": "/path/to/your/dump.core"
@@ -322,7 +322,7 @@ To contribute or test the server locally, you can use the MCP Inspector.
     ```bash
     export DUMP_PATH="/path/to/sample.core"
     npx @modelcontextprotocol/inspector \
-      dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+      dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
     ```
 
 ### Project Structure

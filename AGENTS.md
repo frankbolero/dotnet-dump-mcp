@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Summary
 
-**dotnet-dump-mcp-server** is a Model Context Protocol (MCP) server that wraps Microsoft.Diagnostics.Runtime (ClrMD) to enable AI agents to analyze .NET memory dumps. It provides tools for heap analysis, thread inspection, exception tracing, and module/metadata investigation. The server runs in Docker (recommended for architecture mismatches) or natively with .NET SDK 8+.
+**dotnet-dump-mcp-server** is a Model Context Protocol (MCP) server that wraps Microsoft.Diagnostics.Runtime (ClrMD) to enable AI agents to analyze .NET memory dumps. It provides tools for heap analysis, thread inspection, exception tracing, and module/metadata investigation. The server runs in Docker (recommended for architecture mismatches) or natively with the .NET 11 SDK.
 
 ## Build, Test, and Development Commands
 
@@ -15,7 +15,7 @@ dotnet build
 
 # Run the MCP server locally (requires DUMP_PATH to be set)
 export DUMP_PATH="/path/to/dump.core"
-dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 
 # Run all tests (xUnit)
 dotnet test
@@ -50,7 +50,7 @@ docker run --rm -i \
 # Launch the MCP Inspector web UI to test tools directly
 export DUMP_PATH="/path/to/sample.core"
 npx @modelcontextprotocol/inspector \
-  dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+  dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 ```
 
 ## High-Level Architecture
@@ -105,7 +105,7 @@ Integration tests validating analyzer behavior against real dumps:
 4. Run `dotnet format` before committing.
 
 ### Multi-Targeting
-Projects target `net8.0;net9.0;net10.0`. Ensure any new code works across all targets (no breaking APIs between versions).
+Projects target `net8.0;net9.0;net10.0;net11.0`, so building needs the .NET 11 SDK. Ensure any new code works across all targets (no breaking APIs between versions).
 
 ## Code Style and Conventions
 
@@ -124,7 +124,7 @@ To enable symbol server contact at runtime (useful for local testing with incomp
 ```bash
 export DOTNETDUMP_SYMBOL_PATHS="https://msdl.microsoft.com/download/symbols"
 export DOTNETDUMP_SYMBOL_CACHE="/tmp/symcache"
-dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net9.0
+dotnet run --project src/DotNetDump.Server/DotNetDump.Server.csproj --framework net11.0
 ```
 
 Enabling symbol servers means dump loading may block on network I/O, so be aware when setting timeouts in MCP client configs (the recommended timeout is 600000 ms / 10 minutes).

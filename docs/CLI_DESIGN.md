@@ -60,7 +60,7 @@ Run twice and compare — the second run has a warm page cache. The number that 
 | :--- | :--- |
 | Binary | `dndump` |
 | Project | `src/DotNetDump.Cli/DotNetDump.Cli.csproj` |
-| Target frameworks | `net8.0;net9.0;net10.0` (matches the rest of the solution) |
+| Target frameworks | `net8.0;net9.0;net10.0;net11.0` (matches the rest of the solution) |
 | Packaging | `dotnet tool` (`PackAsTool`), plus the existing Docker image |
 
 `dndump` is deliberately *not* `dotnet-dump-analyze` — Microsoft's `dotnet-dump analyze` already
