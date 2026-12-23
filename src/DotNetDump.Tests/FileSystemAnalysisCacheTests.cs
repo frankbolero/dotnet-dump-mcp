@@ -111,6 +111,48 @@ public class FileSystemAnalysisCacheTests : IDisposable {
 	}
 
 	[Fact]
+	public async Task GetOrCompute_IgnoresALockFileLeftBehindByAKilledProcess() {
+		var cache = NewCache();
+		var key = MakeKey();
+		string lockPath = LockPathFor(cache, key);
+		File.WriteAllText(lockPath, "");
+
+		var work = Task.Run(() => cache.GetOrCompute(key, () => "value"));
+
+		Assert.Same(work, await Task.WhenAny(work, Task.Delay(TimeSpan.FromSeconds(10))));
+		Assert.Equal("value", await work);
+		Assert.False(File.Exists(lockPath));
+	}
+
+	[Fact]
+	public async Task GetOrCompute_WaitsForALiveHolderHoweverOldItsLockFileIs() {
+		// A walk that outlasts any age threshold is slow, not dead; its lock must not be stolen.
+		var cache = NewCache();
+		var key = MakeKey();
+		string lockPath = LockPathFor(cache, key);
+		Task<string> work;
+
+		using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
+			File.SetLastWriteTimeUtc(lockPath, DateTime.UtcNow.AddHours(-1));
+			work = Task.Run(() => cache.GetOrCompute(key, () => "value"));
+			Assert.NotSame(work, await Task.WhenAny(work, Task.Delay(300)));
+		}
+
+		Assert.Equal("value", await work.WaitAsync(TimeSpan.FromSeconds(10)));
+	}
+
+	/// <summary>Finds an entry's lock path by observing it while the entry is being computed.</summary>
+	private static string LockPathFor(FileSystemAnalysisCache cache, CacheKey key) {
+		string? path = null;
+		cache.GetOrCompute(key, () => {
+			path = Assert.Single(Directory.GetFiles(cache.Root, "*.lock", SearchOption.AllDirectories));
+			return "probe";
+		});
+		cache.Invalidate(key);
+		return path!;
+	}
+
+	[Fact]
 	public async Task GetOrCompute_ConcurrentWriters_ComputeExactlyOnceAndAgreeOnTheResult() {
 		// The scenario the advisory lock exists for (CLI_DESIGN.md &#0167;6.5): two writers racing
 		// on a cold cache must not both perform the walk. One computes; the other waits on the
