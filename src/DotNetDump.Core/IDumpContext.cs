@@ -1,6 +1,7 @@
 using System;
 
 using DotNetDump.Core.Caching;
+using DotNetDump.Core.Walking;
 
 using Microsoft.Diagnostics.Runtime;
 
@@ -18,6 +19,15 @@ public interface IDumpContext : IDisposable {
 	/// <see cref="IsLoaded"/> is <c>false</c>.
 	/// </summary>
 	DumpIdentity Identity { get; }
+
+	/// <summary>
+	/// Returns the results of walking the whole heap, doing so on first use and keeping them until
+	/// the dump is unloaded. Concurrent callers share one walk.
+	/// </summary>
+	/// <param name="includeObjects">
+	/// Whether <see cref="HeapWalk.Objects"/> is needed. It takes 16 bytes per object on the heap.
+	/// </param>
+	HeapWalk GetHeapWalk(bool includeObjects = false);
 
 	/// <summary>
 	/// Marks the start of work that reads the loaded dump; dispose the result, on the same thread,

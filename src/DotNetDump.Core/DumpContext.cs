@@ -1,4 +1,5 @@
 using DotNetDump.Core.Caching;
+using DotNetDump.Core.Walking;
 
 using Microsoft.Diagnostics.Runtime;
 
@@ -28,6 +29,9 @@ public class DumpContext : IDumpContext {
 	// Queries hold the read side; loading and unloading take the write side.
 	private readonly ReaderWriterLockSlim _gate = new();
 
+	private readonly object _heapWalkLock = new();
+	private HeapWalk? _heapWalk;
+
 	private DataTarget? _dataTarget;
 	private ClrRuntime? _runtime;
 	private DumpIdentity _identity = DumpIdentity.None;
@@ -39,6 +43,27 @@ public class DumpContext : IDumpContext {
 
 	/// <inheritdoc />
 	public DumpIdentity Identity => _identity;
+
+	/// <summary>
+	/// Collect the object table on the first heap walk even if that caller does not need it, so
+	/// that no later one has to walk again. For long-lived processes; a CLI command exits first.
+	/// </summary>
+	public bool KeepObjectTable { get; init; }
+
+	/// <inheritdoc />
+	public HeapWalk GetHeapWalk(bool includeObjects = false) {
+		if (_runtime == null)
+			throw new InvalidOperationException("No dump loaded. Please use 'load_dump' tool first.");
+
+		includeObjects |= KeepObjectTable;
+
+		lock (_heapWalkLock) {
+			if (_heapWalk == null || (includeObjects && _heapWalk.Objects == null))
+				_heapWalk = HeapWalker.Walk(_runtime, includeObjects);
+
+			return _heapWalk;
+		}
+	}
 
 	public void Initialize(string dumpPath, string? dacPath = null) =>
 		Load(dumpPath, dacPath); // Backwards compat if needed, but we'll prefer Load
@@ -193,6 +218,8 @@ public class DumpContext : IDumpContext {
 	}
 
 	private void UnloadCore() {
+		_heapWalk = null;
+
 		_runtime?.Dispose();
 		_runtime = null;
 

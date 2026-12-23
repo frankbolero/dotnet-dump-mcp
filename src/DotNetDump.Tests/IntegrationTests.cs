@@ -2,6 +2,9 @@ using DotNetDump.Core;
 using DotNetDump.Core.Analyzers;
 using DotNetDump.Core.Caching;
 using DotNetDump.Core.Models;
+using DotNetDump.Core.Walking;
+
+using Microsoft.Diagnostics.Runtime;
 
 using Xunit;
 
@@ -449,11 +452,10 @@ public class IntegrationTests : IDisposable {
 		Assert.Equal(first.TotalAvailable, second.TotalAvailable);
 	}
 
-	/// <summary>Distinct <c>typeFilter</c> values are not pagination -- they change what is computed,
-	/// so (unlike limit/offset/sort/order) they are deliberately part of the cache key and each gets
-	/// its own entry and its own walk.</summary>
+	/// <summary>Object listings come from the in-memory walk; serialized to the cache they reached
+	/// hundreds of megabytes and were slower to read back than to recompute.</summary>
 	[SkippableFact]
-	public void HeapAnalyzer_GetObjects_DifferentTypeFiltersComputeIndependently() {
+	public void HeapAnalyzer_GetObjects_IsNeverWrittenToTheCache() {
 		SkipIfNoDump();
 
 		var cache = new CountingAnalysisCache();
@@ -461,9 +463,138 @@ public class IntegrationTests : IDisposable {
 
 		analyzer.GetObjects(new QueryParameters { Limit = 5 }, typeFilter: null);
 		analyzer.GetObjects(new QueryParameters { Limit = 5 }, typeFilter: "System.String");
-		analyzer.GetObjects(new QueryParameters { Limit = 5 }, typeFilter: null); // Repeats the first filter.
 
-		Assert.Equal(2, cache.ComputeCalls);
+		Assert.Equal(0, cache.ComputeCalls);
+	}
+
+	/// <summary>The walker reads memory itself instead of going through ClrMD's enumeration, so this
+	/// holds it to exactly what ClrMD reports, in the same order.</summary>
+	[SkippableTheory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void HeapWalk_MatchesClrMDObjectByObject(bool keepObjectTable) {
+		SkipIfNoDump();
+
+		using var context = new DumpContext { KeepObjectTable = keepObjectTable };
+		context.Load(_dumpPath);
+		var expected = context.Heap!.EnumerateObjects().ToList();
+
+		var summary = context.GetHeapWalk().Summary;
+		Assert.Equal(keepObjectTable, context.GetHeapWalk().Objects != null);
+		var walk = context.GetHeapWalk(includeObjects: true);
+		var actual = walk.Objects!.Query(new QueryParameters { Limit = int.MaxValue }, null).Items;
+
+		// Otherwise this would be comparing ClrMD with itself.
+		if (context.DataTarget!.DataReader.PointerSize == 8)
+			Assert.Equal(0, walk.FallbackSegmentCount);
+
+		Assert.Equal(expected.Count, actual.Count);
+		for (int i = 0; i < expected.Count; i++) {
+			if (expected[i].Address != actual[i].Address || expected[i].Size != actual[i].Size || (expected[i].Type?.MethodTable ?? 0) != actual[i].MethodTable)
+				Assert.Fail($"Object {i}: expected {expected[i].Address:X}, got {actual[i].Address:X}.");
+		}
+
+		Assert.Equal(
+			expected.Where(o => o.Type != null).GroupBy(o => o.Type!.MethodTable).Select(g => (g.Key, g.First().Type!.Name, g.Count(), g.Sum(o => (long)o.Size))),
+			summary.Statistics.Select(s => (s.MethodTable, s.TypeName, s.Count, s.TotalSize)));
+		Assert.Equal(expected.Where(o => o.Type?.IsException == true).Select(o => o.Address), summary.ExceptionAddresses);
+		Assert.Equal(expected.Where(o => o.GetThinLock() != null).Select(o => o.Address), summary.ThinLockAddresses);
+	}
+
+	/// <summary>Regression test: without <c>DacPin</c> this does not fail but segfaults the test host.</summary>
+	[SkippableFact]
+	public void DumpContext_SurvivesThreadsThatOutliveTheDumpTheyRead() {
+		SkipIfNoDump();
+
+		using var read = new CountdownEvent(4);
+		using var unloaded = new ManualResetEventSlim();
+		var context = new DumpContext();
+		context.Load(_dumpPath);
+
+		var threads = Enumerable.Range(0, 4).Select(_ => new Thread(() => {
+			context.Runtime!.Threads.First().EnumerateStackTrace().Count();
+			read.Signal();
+			unloaded.Wait();
+		})).ToList();
+		threads.ForEach(t => t.Start());
+
+		read.Wait();
+		context.Dispose();
+		_context.Dispose();
+		unloaded.Set();
+
+		threads.ForEach(t => t.Join());
+	}
+
+	/// <summary>A damaged object must cost its own segment the fast path, not fail the command: broken
+	/// heaps are a main reason to be looking at a dump at all.</summary>
+	[SkippableTheory]
+	[InlineData(0UL)]
+	[InlineData(0xDEADBEE8UL)]
+	public void HeapWalk_OnADamagedObject_FallsBackToWhatClrMDReports(ulong methodTable) {
+		SkipIfNoDump();
+
+		var strings = new HeapAnalyzer(_context).GetObjects(new QueryParameters { Limit = 100 }, "System.String").Items;
+		ulong damaged = strings[strings.Count / 2].Address;
+
+		using var target = new DataTarget(new DamagedDumpReader(_context.DataTarget!.DataReader, damaged, methodTable), new DataTargetOptions { SymbolPaths = [] });
+		using var runtime = target.ClrVersions.First().CreateRuntime();
+		var expected = runtime.Heap.EnumerateObjects().Select(o => (o.Address, o.Type?.Name, Size: o.Type == null ? 0 : o.Size)).ToList();
+
+		var walk = HeapWalker.Walk(runtime, includeObjects: true);
+		var actual = walk.Objects!.Query(new QueryParameters { Limit = int.MaxValue }, null).Items;
+
+		Assert.True(walk.FallbackSegmentCount > 0);
+		Assert.Contains(expected, o => o.Address == damaged && o.Name == null);
+		Assert.Equal(expected, actual.Select(o => (o.Address, o.TypeName, o.Size)));
+		Assert.Equal(expected.Count(o => o.Name != null), walk.Summary.Statistics.Sum(s => s.Count));
+	}
+
+	[SkippableFact]
+	public async Task HeapWalk_IsSharedByConcurrentCallersAndDroppedOnReload() {
+		SkipIfNoDump();
+
+		using var context = new DumpContext { KeepObjectTable = true };
+		context.Load(_dumpPath);
+
+		var walks = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => context.GetHeapWalk())));
+		Assert.All(walks, w => Assert.Same(walks[0], w));
+
+		context.Load(_dumpPath);
+		Assert.NotSame(walks[0], context.GetHeapWalk());
+	}
+
+	[SkippableFact]
+	public void OneCachedWalk_ServesStatisticsExceptionsAndLocks() {
+		SkipIfNoDump();
+
+		var cache = new MemoryAnalysisCache();
+		new HeapAnalyzer(_context, cache).GetHeapStatistics(new QueryParameters());
+
+		// A second context stands in for a later process that shares only the cache.
+		using var later = new DumpContext();
+		later.Load(_dumpPath);
+		var summary = HeapWalkResults.GetSummary(later, cache);
+
+		Assert.Same(summary, HeapWalkResults.GetSummary(_context, cache));
+		Assert.Equal(summary.ExceptionAddresses, HeapWalkResults.GetExceptions(later, cache).Select(e => e.Address));
+		Assert.Equal(
+			summary.ThinLockAddresses.Count,
+			new HeapAnalyzer(later, cache).GetSyncBlocks(new QueryParameters { Limit = int.MaxValue }).Items.Count(b => b.IsThinLock));
+	}
+
+	[SkippableFact]
+	public void HeapAnalyzer_VerifyHeap_IsComputedOncePerCache() {
+		SkipIfNoDump();
+
+		var cache = new CountingAnalysisCache();
+
+		var first = new HeapAnalyzer(_context, cache).VerifyHeap().ToList();
+		var second = new HeapAnalyzer(_context, cache).VerifyHeap().ToList();
+
+		Assert.Equal(1, cache.ComputeCalls);
+		Assert.Equal(_context.Heap!.VerifyHeap().Count(), first.Count);
+		Assert.Equal(first.Count, second.Count);
 	}
 
 	/// <summary>
@@ -520,31 +651,6 @@ public class IntegrationTests : IDisposable {
 
 		public void Invalidate(CacheKey key) => _inner.Invalidate(key);
 		public void ClearDump(DumpIdentity dump) => _inner.ClearDump(dump);
-	}
-
-	/// <summary>Regression test: without <c>DacPin</c> this does not fail but segfaults the test host.</summary>
-	[SkippableFact]
-	public void DumpContext_SurvivesThreadsThatOutliveTheDumpTheyRead() {
-		SkipIfNoDump();
-
-		using var read = new CountdownEvent(4);
-		using var unloaded = new ManualResetEventSlim();
-		var context = new DumpContext();
-		context.Load(_dumpPath);
-
-		var threads = Enumerable.Range(0, 4).Select(_ => new Thread(() => {
-			context.Runtime!.Threads.First().EnumerateStackTrace().Count();
-			read.Signal();
-			unloaded.Wait();
-		})).ToList();
-		threads.ForEach(t => t.Start());
-
-		read.Wait();
-		context.Dispose();
-		_context.Dispose();
-		unloaded.Set();
-
-		threads.ForEach(t => t.Join());
 	}
 
 	public void Dispose() {

@@ -5,6 +5,7 @@ using System.Linq;
 using DotNetDump.Core.Caching;
 using DotNetDump.Core.Models;
 using DotNetDump.Core.Utilities;
+using DotNetDump.Core.Walking;
 
 using Microsoft.Diagnostics.Runtime;
 
@@ -21,11 +22,10 @@ namespace DotNetDump.Core.Analyzers {
 		private const int CacheSchemaVersion = 1;
 
 		/// <summary>
-		/// Shared with <see cref="ThreadAnalyzer"/> — both classes perform the identical full-heap
-		/// exception scan, so using the same operation name lets either one populate the cache entry
-		/// the other reuses.
+		/// ClrMD's integrity checks spend much of their time behind a process-wide lock, so threads
+		/// beyond a few only add contention.
 		/// </summary>
-		internal const string HeapExceptionsCacheOperation = "heap-exceptions";
+		private const int MaxVerifyParallelism = 4;
 
 		/// <summary>
 		/// Overrides <see cref="RootPathFinder.DefaultMaxNodesVisited"/> when <c>gcroot</c> is not
@@ -48,37 +48,12 @@ namespace DotNetDump.Core.Analyzers {
 			return _context.Heap;
 		}
 
-		/// <summary>
-		/// The walk: groups every heap object by type. Cached under a single, argument-independent
-		/// key — one entry serves every <c>limit</c>/<c>offset</c>/<c>sort</c>/<c>order</c> variant
-		/// of <c>dumpheap</c> (CLI_DESIGN.md §6.2).
-		/// </summary>
-		private List<HeapStatItem> ComputeHeapStatistics() {
-			var heap = GetHeap();
-			// Accumulated in place rather than with GroupBy, which would buffer every object on the
-			// heap before producing the first row.
-			var stats = new Dictionary<ulong, HeapStatItem>();
-
-			foreach (var obj in heap.EnumerateObjects()) {
-				var type = obj.Type;
-				if (type == null)
-					continue;
-
-				if (!stats.TryGetValue(type.MethodTable, out var item)) {
-					item = new HeapStatItem { TypeName = type.Name, MethodTable = type.MethodTable };
-					stats[type.MethodTable] = item;
-				}
-
-				item.Count++;
-				item.TotalSize += (long)obj.Size;
-			}
-
-			return stats.Values.ToList();
-		}
+		private void RequireLoadedDump() => GetHeap();
 
 		public PagedResult<HeapStatItem> GetHeapStatistics(QueryParameters parameters) {
-			var key = new CacheKey(_context.Identity, "heap-statistics", "", CacheSchemaVersion);
-			List<HeapStatItem> stats = _cache.GetOrCompute(key, ComputeHeapStatistics);
+			// Sorting and paging happen after the cache lookup, so one entry serves every variant.
+			RequireLoadedDump();
+			List<HeapStatItem> stats = HeapWalkResults.GetSummary(_context, _cache).Statistics;
 
 			IEnumerable<HeapStatItem> sorted = stats;
 			if (parameters.SortBy?.ToLower() == "count") {
@@ -94,36 +69,13 @@ namespace DotNetDump.Core.Analyzers {
 		}
 
 		/// <summary>
-		/// The walk, filtered by <paramref name="typeFilter"/>. The filter changes what is computed
-		/// (unlike pagination/sort), so it is part of the cache key — a distinct filter gets its own
-		/// entry, computed by its own heap walk.
+		/// Lists objects whose type name contains <paramref name="typeFilter"/>. Deliberately not
+		/// cached on disk: serialized, the objects of a large heap run to gigabytes and take longer to
+		/// read back than to collect again.
 		/// </summary>
-		private List<HeapObjectItem> ComputeObjects(string? typeFilter) {
-			var heap = GetHeap();
-			return heap.EnumerateObjects()
-				 .Where(obj => typeFilter == null || (obj.Type?.Name?.Contains(typeFilter, StringComparison.OrdinalIgnoreCase) ?? false))
-				 .Select(obj => new HeapObjectItem {
-					 Address = obj.Address,
-					 MethodTable = obj.Type?.MethodTable ?? 0,
-					 Size = obj.Size,
-					 TypeName = obj.Type?.Name
-				 }).ToList();
-		}
-
 		public PagedResult<HeapObjectItem> GetObjects(QueryParameters parameters, string? typeFilter = null) {
-			string argumentsHash = CacheKey.HashArguments(typeFilter?.ToLowerInvariant());
-			var key = new CacheKey(_context.Identity, "heap-objects", argumentsHash, CacheSchemaVersion);
-			List<HeapObjectItem> objects = _cache.GetOrCompute(key, () => ComputeObjects(typeFilter));
-
-			IEnumerable<HeapObjectItem> sorted = objects;
-			if (parameters.SortBy?.ToLower() == "size") {
-				sorted = parameters.SortDirection == SortDirection.Asc ? sorted.OrderBy(o => o.Size) : sorted.OrderByDescending(o => o.Size);
-			} else if (parameters.SortBy?.ToLower() == "address") {
-				sorted = parameters.SortDirection == SortDirection.Asc ? sorted.OrderBy(o => o.Address) : sorted.OrderByDescending(o => o.Address);
-			}
-
-			var page = sorted.Skip(parameters.Offset).Take(parameters.Limit).ToList();
-			return new PagedResult<HeapObjectItem>(page, objects.Count, parameters.Offset, parameters.Limit);
+			RequireLoadedDump();
+			return _context.GetHeapWalk(includeObjects: true).Objects!.Query(parameters, typeFilter);
 		}
 
 		/// <summary>
@@ -360,8 +312,8 @@ namespace DotNetDump.Core.Analyzers {
 		/// <summary>
 		/// Lists monitors. An uncontended <c>lock</c> is stored as a thin lock in the object header and
 		/// never allocates a sync block, so sync-block enumeration alone reports an empty table for a
-		/// process that plainly holds a lock. <paramref name="includeThinLocks"/> walks the heap to find
-		/// those — it costs a full heap pass, hence opt-in.
+		/// process that plainly holds a lock. <paramref name="includeThinLocks"/> finds those through the
+		/// shared heap walk, which is only paid for once per dump.
 		/// <para>
 		/// Sync blocks are cheap to enumerate; thin locks are not, so <paramref name="includeThinLocks"/>
 		/// changes what is computed and is part of the cache key.
@@ -389,7 +341,24 @@ namespace DotNetDump.Core.Analyzers {
 			}).ToList();
 
 			if (includeThinLocks) {
-				blocks.AddRange(EnumerateThinLocks(heap));
+				foreach (ulong address in HeapWalkResults.GetSummary(_context, _cache).ThinLockAddresses) {
+					var obj = heap.GetObject(address);
+					var thinLock = obj.GetThinLock();
+					if (thinLock == null)
+						continue;
+
+					blocks.Add(new SyncBlockInfo {
+						ObjectAddress = obj.Address,
+						TypeName = obj.Type?.Name,
+						IsMonitorHeld = true,
+						HoldingThreadAddress = thinLock.Thread?.Address ?? 0,
+						RecursionCount = thinLock.Recursion,
+						WaitingThreadCount = 0,
+						ManagedThreadId = thinLock.Thread?.ManagedThreadId,
+						OSThreadId = thinLock.Thread?.OSThreadId,
+						IsThinLock = true
+					});
+				}
 			}
 
 			return blocks;
@@ -411,32 +380,6 @@ namespace DotNetDump.Core.Analyzers {
 
 			var page = sorted.Skip(parameters.Offset).Take(parameters.Limit).ToList();
 			return new PagedResult<SyncBlockInfo>(page, blocks.Count, parameters.Offset, parameters.Limit);
-		}
-
-		private static IEnumerable<SyncBlockInfo> EnumerateThinLocks(ClrHeap heap) {
-			foreach (var obj in heap.EnumerateObjects()) {
-				ClrThinLock? thinLock;
-				try {
-					thinLock = obj.GetThinLock();
-				} catch (Exception) {
-					continue;
-				}
-
-				if (thinLock == null)
-					continue;
-
-				yield return new SyncBlockInfo {
-					ObjectAddress = obj.Address,
-					TypeName = obj.Type?.Name,
-					IsMonitorHeld = true,
-					HoldingThreadAddress = thinLock.Thread?.Address ?? 0,
-					RecursionCount = thinLock.Recursion,
-					WaitingThreadCount = 0,
-					ManagedThreadId = thinLock.Thread?.ManagedThreadId,
-					OSThreadId = thinLock.Thread?.OSThreadId,
-					IsThinLock = true
-				};
-			}
 		}
 
 		public IEnumerable<GCHandleInfo> GetGCHandles(QueryParameters parameters) {
@@ -468,15 +411,25 @@ namespace DotNetDump.Core.Analyzers {
 
 		public IEnumerable<HeapCorruptionInfo> VerifyHeap() {
 			var heap = GetHeap();
-			return heap.VerifyHeap().Select(c => new HeapCorruptionInfo {
-				Address = c.Object.Address + (ulong)(c.Offset > 0 ? c.Offset : 0),
-				Object = c.Object.Address,
-				Kind = c.Kind.ToString(),
-				Message = c.ToString(),
-				Offset = c.Offset,
-				TypeName = c.Object.Type?.Name
-			});
+			var key = new CacheKey(_context.Identity, "heap-verification", "", CacheSchemaVersion);
+
+			// Uses ClrMD's own enumeration rather than HeapWalker: this has to step over damage the
+			// same way ClrHeap.VerifyHeap() does, and the checks dominate the cost anyway.
+			return _cache.GetOrCompute(key, () => HeapWalker
+				.ForEachSegment(_context.Runtime!, Math.Min(MaxVerifyParallelism, Environment.ProcessorCount), segment =>
+					heap.VerifyHeap(segment.EnumerateObjects(carefully: true)).Select(MapCorruption).ToList())
+				.SelectMany(found => found)
+				.ToList());
 		}
+
+		private static HeapCorruptionInfo MapCorruption(ObjectCorruption corruption) => new() {
+			Address = corruption.Object.Address + (ulong)(corruption.Offset > 0 ? corruption.Offset : 0),
+			Object = corruption.Object.Address,
+			Kind = corruption.Kind.ToString(),
+			Message = corruption.ToString(),
+			Offset = corruption.Offset,
+			TypeName = corruption.Object.Type?.Name
+		};
 
 		/// <summary>Verifies a single object, for following up on a suspect address.</summary>
 		public IEnumerable<HeapCorruptionInfo> VerifyObject(ulong address) {
@@ -485,37 +438,12 @@ namespace DotNetDump.Core.Analyzers {
 			if (!heap.FullyVerifyObject(address, out var corruptions))
 				return Enumerable.Empty<HeapCorruptionInfo>();
 
-			return corruptions.Select(c => new HeapCorruptionInfo {
-				Address = c.Object.Address + (ulong)(c.Offset > 0 ? c.Offset : 0),
-				Object = c.Object.Address,
-				Kind = c.Kind.ToString(),
-				Message = c.ToString(),
-				Offset = c.Offset,
-				TypeName = c.Object.Type?.Name
-			}).ToList();
-		}
-
-		/// <summary>
-		/// Exception objects living on the heap. In a collected dump most exceptions have already been
-		/// caught, so they are not in flight on any thread and are only findable this way.
-		/// </summary>
-		/// <remarks>
-		/// Shares its cache entry with <see cref="ThreadAnalyzer"/>'s heap-exception scan (see
-		/// <see cref="HeapExceptionsCacheOperation"/>) — both perform the identical full-heap walk.
-		/// </remarks>
-		private List<ExceptionDetails> ComputeHeapExceptions() {
-			var heap = GetHeap();
-			return heap.EnumerateObjects()
-				.Where(o => o.Type?.IsException == true)
-				.Select(o => o.AsException())
-				.Where(e => e != null)
-				.Select(e => ExceptionMapper.Map(e!))
-				.ToList();
+			return corruptions.Select(MapCorruption).ToList();
 		}
 
 		public PagedResult<ExceptionDetails> GetHeapExceptions(QueryParameters parameters) {
-			var key = new CacheKey(_context.Identity, HeapExceptionsCacheOperation, "", CacheSchemaVersion);
-			List<ExceptionDetails> found = _cache.GetOrCompute(key, ComputeHeapExceptions);
+			RequireLoadedDump();
+			List<ExceptionDetails> found = HeapWalkResults.GetExceptions(_context, _cache);
 
 			var page = found.Skip(parameters.Offset).Take(parameters.Limit).ToList();
 			return new PagedResult<ExceptionDetails>(page, found.Count, parameters.Offset, parameters.Limit);

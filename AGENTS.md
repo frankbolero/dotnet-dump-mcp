@@ -65,6 +65,7 @@ Reusable analysis engine with no MCP dependencies:
   - `ThreadAnalyzer`: Managed thread enumeration, stack traces (grouped or per-thread), thread pool stats, exception printing.
   - `ModuleAnalyzer`: Loaded assemblies, module details, MethodTable/MethodDesc lookup.
   - `MetadataAnalyzer`: EEClass, MethodDesc, and MethodTable information display.
+- **Heap walk** (`Walking/`): `HeapWalker` reads the whole heap once, in parallel, for every command that needs it. Get the result from `IDumpContext.GetHeapWalk()` or `HeapWalkResults` rather than calling `EnumerateObjects()` in an analyzer. A segment that looks damaged is redone with ClrMD's own enumeration.
 - **Models** (`Models/`): Strongly-typed result objects (e.g., `HeapStatItem`, `ThreadInfo`, `ObjectDetails`). No formatting logic; data only.
 - **Formatting** (`Formatting/`): Markdown table generation for LLM-friendly output. Handles pagination (`Skip`/`Take`) and sorting.
 

@@ -74,11 +74,13 @@ upward.
 
 ### Result caching
 
-Heap and thread walks (`dumpheap`, `listobj`, `syncblk`, `gchandles`, exception scans) are the slow
+Heap and thread walks (`dumpheap`, `syncblk`, `verifyheap`, exception scans) are the slow
 part of dump analysis, and a dump never changes — so every `dndump` process persists those results
 to disk, keyed by the dump's identity, and reuses them on the next invocation instead of re-walking.
 One cached entry serves every `--limit`/`--offset`/`--sort`/`--format` variant of a command, so
-exploring the same data ten different ways only pays for the walk once. The cache lives in an
+exploring the same data ten different ways only pays for the walk once. `dumpheap`, `syncblk` and
+`pe` also share a single walk between them. `listobj` is the exception: it walks the heap on every CLI
+run, because saving millions of objects takes longer than finding them again. The cache lives in an
 XDG-style user cache directory by default; set `DNDUMP_CACHE` to point it elsewhere. The Docker images
 set it to `/symcache/analysis`, so results survive between containers when `/symcache` is a named volume
 as in the examples below. It's safe to delete at any time — worst case, the next command just
