@@ -522,6 +522,31 @@ public class IntegrationTests : IDisposable {
 		public void ClearDump(DumpIdentity dump) => _inner.ClearDump(dump);
 	}
 
+	/// <summary>Regression test: without <c>DacPin</c> this does not fail but segfaults the test host.</summary>
+	[SkippableFact]
+	public void DumpContext_SurvivesThreadsThatOutliveTheDumpTheyRead() {
+		SkipIfNoDump();
+
+		using var read = new CountdownEvent(4);
+		using var unloaded = new ManualResetEventSlim();
+		var context = new DumpContext();
+		context.Load(_dumpPath);
+
+		var threads = Enumerable.Range(0, 4).Select(_ => new Thread(() => {
+			context.Runtime!.Threads.First().EnumerateStackTrace().Count();
+			read.Signal();
+			unloaded.Wait();
+		})).ToList();
+		threads.ForEach(t => t.Start());
+
+		read.Wait();
+		context.Dispose();
+		_context.Dispose();
+		unloaded.Set();
+
+		threads.ForEach(t => t.Join());
+	}
+
 	public void Dispose() {
 		_context.Dispose();
 	}

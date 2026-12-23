@@ -105,6 +105,7 @@ public class DumpContext : IDumpContext {
 			}
 		}
 
+		DacPin.Pin(clrInfo, resolvedDacPath);
 		_identity = ComputeIdentity(dumpPath, resolvedDacPath, clrInfo);
 	}
 
